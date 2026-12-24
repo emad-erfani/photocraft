@@ -208,7 +208,11 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
+    let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = open_step_editor(app, id, &values)?;
+    if let Some(seeded) = seeded {
+        crate::menus::keep_frame_opened_size(app, id, seeded);
+    }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
         if id == "file.automate.batch" {
@@ -1137,6 +1141,11 @@ pub(crate) struct PausedPlaybacks {
 }
 
 impl PausedPlaybacks {
+    /// Whether an action waits between two of its steps.
+    pub(crate) fn any(&self) -> bool {
+        !self.paused.is_empty() || self.timer.is_some()
+    }
+
     /// Allocate an opaque token retaining the action, resume position and captured authorization gate.
     pub(super) fn pause(&mut self, action: PlayRef, from: usize, gate: Option<Gate>) -> u64 {
         self.last = self.last.wrapping_add(1);
