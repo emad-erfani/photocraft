@@ -404,6 +404,7 @@ fn art_history_shown_mode(app: &PhotocraftApp, mode: BlendMode) -> BlendMode {
 /// Every input of the bar's lead: the Home button's state and the active tool.
 #[derive(MemoProps)]
 struct LeadProps<'a> {
+    show_brand: bool,
     home_on: bool,
     home_enabled: bool,
     tool: Tool,
@@ -432,6 +433,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui, repositioning: bool) {
     let on = app.ui.chrome.shows_home(documents, app.session.documents_generation(), auto);
     let mut sent = Vec::new();
     let props = LeadProps {
+        show_brand: crate::menus::native_menu::has_out_of_window_menu(app),
         home_on: on,
         // Escape can reveal an empty workspace even while auto-show remains on.
         home_enabled: documents > 0 || !on,
@@ -460,6 +462,9 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui, repositioning: bool) {
 /// line, so without the row they would stand at the top of the view, the small arrow above the icon's middle (#17946).
 fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
     let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+        if props.show_brand {
+            super::brand::mark().show(ui);
+        }
         let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
         if home.events.value().is_some() {
             props.out.send(LeadEvent::Home);
