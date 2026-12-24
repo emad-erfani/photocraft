@@ -1,6 +1,9 @@
 //! The canvas layer context menu (#307): right-click with the Move tool, or ⌘/Ctrl+right-click
-//! with any tool (and a plain right-click with the Frame tool, #13885), lists the layers with visible pixels under the pointer, topmost first, as
-//! Photoshop does. Choosing one selects it.
+//! with any tool (and a plain right-click with the Frame tool, #13885), lists the layers with
+//! visible pixels under the pointer, topmost first, as Photoshop does. Choosing one selects it.
+//! The Move tool's and the ⌘/Ctrl picker also list, before each layer, the artboard and groups
+//! that hold it (whether or not they have pixels there), so they can be selected from the canvas
+//! too (#9951, `hierarchy_rows`).
 //!
 //! The hit test is `layer.pickAt` with `"list": true` (non-transparent pixels, text bounds,
 //! layer masks, hidden layers and hidden groups), and choosing runs `layer.select`, so the menu is the same
@@ -64,6 +67,45 @@ pub fn frame_rows(app: &PhotocraftApp, layers: Vec<(u64, String)>) -> (Vec<(u64,
     (rows, depth)
 }
 
+/// The Move tool's and the ⌘/Ctrl picker's rows (#9951): each layer comes after the artboard and
+/// groups that hold it, outermost first, each one level further in, so a board or group can be
+/// chosen from the canvas. A parent is listed once, right before the first of its layers; the
+/// layers keep their topmost-first order. Frames are not parents here: the Frame tool lists them
+/// (`frame_rows`, #13885). The exception is a framed artboard, which is still listed as a parent
+/// (it was a pick hit before). Returns the rows and each row's level.
+pub fn hierarchy_rows(app: &PhotocraftApp, layers: Vec<(u64, String)>) -> (Vec<(u64, String)>, Vec<u8>) {
+    let Some(st) = app.session.active() else { return (layers, Vec::new()) };
+    let doc = &st.doc;
+    let level = |n: usize| u8::try_from(n).unwrap_or(u8::MAX);
+    let (mut rows, mut depth): (Vec<(u64, String)>, Vec<u8>) = (Vec::new(), Vec::new());
+    // The parents of the last row, outermost first. The hits come in stack order, so a parent's
+    // layers follow one another and the parents open and close like a tree's branches.
+    let mut open: Vec<u64> = Vec::new();
+    for (id, name) in layers {
+        let path = doc.path_of(photocraft_doc::LayerId(id)).unwrap_or_default();
+        let parents: Vec<(u64, String)> = (1..path.len())
+            .filter_map(|n| doc.layer_at(path.get(..n)?))
+            .filter(|l| l.artboard().is_some() || l.frame.is_none())
+            .map(|l| (l.id.0, l.name.clone()))
+            .collect();
+        let kept = open.iter().zip(&parents).take_while(|(a, b)| **a == b.0).count();
+        open.truncate(kept);
+        for (i, (parent, parent_name)) in parents.iter().enumerate().skip(kept) {
+            if !rows.iter().any(|(r, _)| r == parent) {
+                rows.push((*parent, parent_name.clone()));
+                depth.push(level(i));
+            }
+            open.push(*parent);
+        }
+        // A board is hit below its layers: it is listed already when one of them was.
+        if !rows.iter().any(|(r, _)| *r == id) {
+            rows.push((id, name));
+            depth.push(level(parents.len()));
+        }
+    }
+    (rows, depth)
+}
+
 /// The layers at document point (x, y), topmost first, including text between glyphs.
 pub fn layers_at(app: &mut PhotocraftApp, x: f64, y: f64) -> Vec<(u64, String)> {
     if !(x.is_finite() && y.is_finite()) {
@@ -108,8 +150,11 @@ pub fn select_topmost(app: &mut PhotocraftApp, x: f64, y: f64) -> bool {
 /// Choose a layer from the menu: select it (one `layer.select`) and close the menu.
 pub fn choose(app: &mut PhotocraftApp, layer: u64) {
     app.ui.canvas_tool_menu = None;
-    if let Err(e) = app.run("layer.select", json!({"layer": layer, "mode": "replace"})) {
-        app.ui.status = e;
+    match app.run("layer.select", json!({"layer": layer, "mode": "replace"})) {
+        Ok(_) => {
+            crate::layer_filter_ui::settle::refuse_hidden_pick(app);
+        }
+        Err(e) => app.ui.status = e,
     }
 }
 
@@ -140,6 +185,10 @@ pub(super) fn selection_isolate(tool: Tool, mods: Mods) -> bool {
 #[cfg(test)]
 #[path = "layer_pick_ui/frame_picker_tests.rs"]
 mod frame_picker_tests;
+
+#[cfg(test)]
+#[path = "layer_pick_ui/hierarchy_picker_tests.rs"]
+mod hierarchy_picker_tests;
 
 #[cfg(test)]
 #[path = "ctrl_right_click_isolate_tests.rs"]

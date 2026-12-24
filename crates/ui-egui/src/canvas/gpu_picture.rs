@@ -77,6 +77,7 @@ fn view_key(what: &'static str, host: CanvasHost) -> u64 {
 pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Option<GpuPicture> {
     let (ctx, idx, doc, output) = (req.ctx, req.host.idx, req.doc, req.output);
     let doc_size = [doc.size.width, doc.size.height];
+    let unfiltered = app.ui.view.pixel_art_preview;
     let base = |doc_key: u64, size: [u32; 2], view_key: u64, display: u8, hdr: Option<[f32; 2]>| ViewParams {
         doc: doc_key,
         doc_size: size,
@@ -87,6 +88,7 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
         display,
         output: output.unwrap_or(0),
         hdr,
+        unfiltered,
     };
     // Live adjustment previews on big documents use a downsampled proxy (see proxy.rs), unless Preferences ›
     // Performance › Low Resolution Previews is off.
@@ -95,7 +97,10 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
             .or_else(|| ensure_filter_preview(app, idx, ctx))
             .or_else(|| ensure_proxy_preview(app, idx, req.render_zoom))
     {
-        app.navigator_gpu.remove(&doc.id);
+        // Only the document's own canvas sets the Navigator's source, so another view's proxy leaves it alone.
+        if req.host.is_primary(app) {
+            app.navigator_gpu.remove(&doc.id);
+        }
         let k = k.max(1);
         let reduced = [doc.size.width.div_ceil(k), doc.size.height.div_ceil(k)];
         let shown = filter_preview_display_doc(app, doc, key);

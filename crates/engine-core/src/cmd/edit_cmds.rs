@@ -94,6 +94,8 @@ fn whole_layer(d: &crate::DocState, id: LayerId) -> Option<Box<Document>> {
     let l = copied_layer(&d.doc, id, &[id]).filter(|_| takes_whole(d, id))?;
     let mut copies = scratch_doc(&d.doc);
     copies.layers.push(l);
+    // A group taken out of an artboard keeps the frame its effects have there (#26256).
+    copies.mark_from_artboard(&d.doc, [id]);
     Some(Box::new(copies))
 }
 
@@ -132,6 +134,8 @@ fn whole_layers(d: &crate::DocState, ids: &[LayerId]) -> Option<Box<Document>> {
         }
         copies.layers.push(l);
     }
+    // Groups taken out of an artboard keep the frame their effects have there (#26256).
+    copies.mark_from_artboard(&d.doc, ids.iter().copied());
     Some(Box::new(copies))
 }
 
@@ -413,6 +417,22 @@ fn install_clip(s: &mut Session, clip: Clip) -> Value {
     json!({"bounds": [b.x0, b.y0, b.width(), b.height()]})
 }
 
+/// A raster marquee can include transparent padding around a sprite (#12522).
+/// Select All and soft or irregular masks still take the bounds of the copied pixels.
+fn marquee_bounds(mask: &Surface, canvas: Rect, pixels: Rect, check: &dyn Fn() -> Result<()>) -> Result<Rect> {
+    let area = mask.content_bounds().intersect(&canvas);
+    if area == canvas || area == pixels {
+        return Ok(pixels);
+    }
+    for tc in area.tiles() {
+        check()?;
+        if !crate::pixel_fill::Mask::of(mask, tc).full(tc.rect().intersect(&area)) {
+            return Ok(pixels);
+        }
+    }
+    Ok(area)
+}
+
 /// The pixel work of a planned copy: given a cancel check, it builds the clip.
 trait CopyWork: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static {}
 impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWork for F {}
@@ -426,6 +446,7 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let selection = d.doc.selection.clone();
+    let raster = merged || matches!(d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Raster(_)));
     let (resolution, doc_id) = (d.doc.resolution_dpi, d.doc.id);
     let (source, layers, pick) = if merged {
         let boards = d.doc.artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
@@ -486,7 +507,11 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
                 boards.into_iter().rev().find(|(_, r)| r.contains(cx, cy))
             }
         };
-        Ok(Clip { resolution: Some(resolution), source: Some(doc_id), board, ..clip })
+        let bounds = match &selection {
+            Some(mask) if raster => marquee_bounds(mask, canvas, clip.bounds, check)?,
+            _ => clip.bounds,
+        };
+        Ok(Clip { bounds, resolution: Some(resolution), source: Some(doc_id), board, ..clip })
     };
     Ok((work, pixels))
 }
@@ -742,17 +767,42 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
 /// The `lnk` records of `copies` that `dest` doesn't hold yet: what landing copied smart objects
 /// there must add so the ones naming a PSD-embedded linked file keep their contents (#3584, #16933).
 pub(crate) fn linked_to_land(dest: &Document, copies: &Document, verb: &str) -> Result<Vec<photocraft_doc::PsdGlobalBlock>> {
-    let mut linked = Vec::new();
-    for (signature, key, data) in copies.metadata.psd_global_blocks.iter().filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE")) {
-        if dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && std::sync::Arc::ptr_eq(dd, data)) {
-            continue;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+
+    let is_lnk = |k: &[u8; 4]| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE");
+    let source = copies
+        .metadata
+        .psd_global_blocks
+        .iter()
+        .filter(|(_, k, data)| is_lnk(k) && !dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == k && Arc::ptr_eq(dd, data)));
+    let no_memory = || EngineError::Other(format!("not enough memory to {verb} smart-object source records"));
+    let mut lengths = HashSet::new();
+    // Only equally long raw records can match. In particular, a normal paste has no linked
+    // blocks and need not hash any destination file bytes.
+    for (_, _, data) in source.clone() {
+        for record in photocraft_io::linked::records(data) {
+            lengths.try_reserve(1).map_err(|_| no_memory())?;
+            lengths.insert(record.len());
         }
-        // The clipboard may contain a subset of a destination block. Compare complete records,
-        // so copying one layer in the same document does not duplicate large embedded files.
-        let missing = photocraft_io::linked::select_items(data, &|_, raw| {
-            !dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && photocraft_io::linked::contains_item(dd, raw))
-        })
-        .map_err(|e| EngineError::Other(format!("Could not {verb} smart-object contents: {e}; the document was not changed")))?;
+    }
+    let mut present: HashMap<[u8; 4], HashSet<&[u8]>> = HashMap::new();
+    if !lengths.is_empty() {
+        for (_, key, data) in dest.metadata.psd_global_blocks.iter().filter(|(_, k, _)| is_lnk(k)) {
+            present.try_reserve(1).map_err(|_| no_memory())?;
+            let set = present.entry(*key).or_default();
+            for record in photocraft_io::linked::records(data).filter(|r| lengths.contains(&r.len())) {
+                set.try_reserve(1).map_err(|_| no_memory())?;
+                set.insert(record);
+            }
+        }
+    }
+
+    let mut linked = Vec::new();
+    for (signature, key, data) in source {
+        // Compare complete records, not just IDs: bytes and block key must both match.
+        let missing = photocraft_io::linked::select_items(data, &|_, raw| !present.get(key).is_some_and(|set| set.contains(raw)))
+            .map_err(|e| EngineError::Other(format!("Could not {verb} smart-object contents: {e}; the document was not changed")))?;
         let missing = missing.map(std::sync::Arc::new).unwrap_or_else(|| data.clone());
         if !missing.is_empty() {
             linked.try_reserve(1).map_err(|_| EngineError::Other(format!("not enough memory to {verb} smart-object source records")))?;
@@ -790,7 +840,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
             let id = crate::layer_place::insert_new(doc, *active, l, place);
             pasted.push((id, clipped));
             *active = Some(id);
-            place = crate::layer_place::Place::Above;
+            place = crate::layer_place::Place::AboveNew;
         }
         // Bottom to top, so they keep their order on the board.
         if let Some(b) = board {
@@ -827,9 +877,27 @@ fn paste_offset_with_selection(clip: &Clip, doc: DocId, canvas: Rect, p: &Value,
     let point = |key| p.get(key).and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
     let center = |bounds: Rect| (mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1));
     let (cx, cy) = point("center").or_else(|| selection.map(center)).or_else(|| point("viewportCenter")).unwrap_or_else(|| center(canvas));
-    let b = clip.bounds;
+    // A selection in the source document centres the painted pixels (#21540),
+    // even when the clipboard image includes a transparent border.
+    let clamp = p.get("clampToCanvas").and_then(Value::as_bool) != Some(false);
+    let mut b = clip.bounds;
+    if home && selection.is_some() {
+        b = clip.surface.content_bounds();
+    } else if clamp && clip.source.is_some() && clip.layers.is_none() && (b.width() > canvas.width() || b.height() > canvas.height()) {
+        // Aligning an oversized marquee to the canvas origin can hide all the ink.
+        // Keep the cell alignment on each axis where the padding fits.
+        let pixels = clip.surface.content_bounds();
+        if !pixels.is_empty() {
+            if b.width() > canvas.width() {
+                (b.x0, b.x1) = (pixels.x0, pixels.x1);
+            }
+            if b.height() > canvas.height() {
+                (b.y0, b.y1) = (pixels.y0, pixels.y1);
+            }
+        }
+    }
     let (dx, dy) = ((cx - mid(b.x0, b.x1)).round(), (cy - mid(b.y0, b.y1)).round());
-    if p.get("clampToCanvas").and_then(Value::as_bool) == Some(false) || b.is_empty() {
+    if !clamp || b.is_empty() {
         return (dx as i32, dy as i32);
     }
     (clamp_shift(dx, b.x0, b.x1, canvas.x0, canvas.x1), clamp_shift(dy, b.y0, b.y1, canvas.y0, canvas.y1))
@@ -1112,8 +1180,31 @@ fn auto_adjust(s: &mut Session, kind: &str) -> Result<Value> {
 
 fn toggle_last_state(s: &mut Session) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
+    // A run started with Use Legacy Undo Shortcuts gives ⌘Z this command: it toggles one step,
+    // or a run of Step Backward / Step Forward moves as one state change (#18435).
+    if s.prefs().legacy_undo_keys {
+        return Ok(json!(s.legacy_toggle()));
+    }
     let redo = st.history.can_redo();
     Ok(json!(if redo { s.redo() } else { s.undo() }))
+}
+
+/// The Edit menu's first entry in a run started with Use Legacy Undo Shortcuts, which runs
+/// `edit.toggleLastState` on ⌘Z (#18435): `Undo <step>` after a step, `Redo <step>` after ⌘Z
+/// took it back, `Undo State Change` after a run of Step Backward / Step Forward moves and
+/// `Redo State Change` after ⌘Z took that run back. Plain `Undo` with nothing to toggle.
+pub fn legacy_toggle_label(s: &Session) -> String {
+    use photocraft_ops::LegacyToggle;
+    let Some(history) = s.active().map(|st| &st.history) else { return "Undo".into() };
+    let named = |verb: &str, step: Option<&str>| step.map_or_else(|| verb.to_string(), |step| format!("{verb} {step}"));
+    match history.legacy_toggle() {
+        LegacyToggle::UndoClear | LegacyToggle::Hold => named("Undo", history.undo_label()),
+        LegacyToggle::Restore => named("Redo", history.held_label()),
+        LegacyToggle::Revert { .. } => "Undo State Change".into(),
+        LegacyToggle::Resume { .. } => "Redo State Change".into(),
+        LegacyToggle::Redo => named("Redo", history.redo_label()),
+        LegacyToggle::Nothing => "Undo".into(),
+    }
 }
 
 /// Edit › Transform › Again: replay the last `edit.transform` on the selected layers (#6501).
@@ -1199,7 +1290,11 @@ fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_a
 fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
     let last = last_transform(s)?;
     let (rect, quad) = (last.get("rect"), last.get("quad"));
-    let mut p = json!({"interpolation": last.get("interpolation").cloned().unwrap_or(json!("bicubic"))});
+    let mut p = json!({});
+    // A transform that named no method repeats without one, so it finds the same default.
+    if let Some(method) = last.get("interpolation") {
+        p["interpolation"] = method.clone();
+    }
     match (rect, quad, last.get("matrix").cloned()) {
         (Some(r), Some(q), _) => {
             let h = transform_again_homography(r, q)?;
@@ -1271,9 +1366,8 @@ pub const GUIDE_COLORS: [(&str, [u8; 3]); 9] = [
     ("black", [0x00, 0x00, 0x00]),
 ];
 
-/// A guide `color`: one of [`GUIDE_COLORS`]' names or `"#rrggbb"`. `None` when there is no `color`
-/// (the guide uses Preferences › Guides, Grid & Slices › Guide colour).
-fn guide_color(p: &Value) -> Result<Option<[u8; 3]>> {
+/// A guide `color`: one of [`GUIDE_COLORS`]' names or `"#rrggbb"`. `None` if omitted.
+pub(crate) fn guide_color(p: &Value) -> Result<Option<[u8; 3]>> {
     let Some(v) = p.get("color") else { return Ok(None) };
     let text = v.as_str().ok_or(EngineError::Other("`color` must be a colour name or \"#rrggbb\"".into()))?;
     GUIDE_COLORS.iter().find(|(name, ..)| name.eq_ignore_ascii_case(text)).map(|(.., rgb)| *rgb).or_else(|| crate::prefs::parse_hex(text)).map(Some).ok_or_else(
@@ -1335,6 +1429,7 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     // A % position is of the axis the guide ends up on.
     let pos = guide_position(s, p, to_vertical)?;
     let color = if op == "new" { guide_color(p)? } else { None };
+    let preference = crate::guide_layout::preference_color(s);
     let index = p.get("index").and_then(Value::as_u64).map(|v| v as usize);
     let label = match op {
         "new" => "New Guide",
@@ -1348,6 +1443,9 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         match op {
             "new" => {
                 let at = pos.ok_or(EngineError::Other("missing `position`".into()))?;
+                // Coincident guides share a colour entry; another guide at this position
+                // keeps it unless the caller explicitly asks for a colour.
+                let color = color.or_else(|| (!g.contains(&at)).then_some(preference));
                 g.push(at);
                 if color.is_some() {
                     guides.set_color(vertical, at, color);

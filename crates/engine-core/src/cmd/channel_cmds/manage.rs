@@ -2,9 +2,7 @@ use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, pla
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{uniform, unselected_surface};
 use super::targeting::{invert_region, target};
-use super::view::{
-    ChannelTarget, QuickMaskOptions, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
-};
+use super::view::{ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo_and_redo, touch, view_before_step};
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
 };
@@ -12,7 +10,7 @@ use super::{
 // ---------------------------------------------------------------------------------------------
 // Channel management
 
-fn indicates_param(v: Option<&Value>) -> Option<ColorIndicates> {
+pub(super) fn indicates_param(v: Option<&Value>) -> Option<ColorIndicates> {
     match v?.as_str()? {
         "masked" | "maskedAreas" => Some(ColorIndicates::MaskedAreas),
         "selected" | "selectedAreas" => Some(ColorIndicates::SelectedAreas),
@@ -20,12 +18,17 @@ fn indicates_param(v: Option<&Value>) -> Option<ColorIndicates> {
     }
 }
 
-fn color_value(cmd: &str, p: &Value, key: &str) -> Result<Option<Color>> {
+pub(super) fn color_value(cmd: &str, p: &Value, key: &str) -> Result<Option<Color>> {
     if p.get(key).is_none() {
         return Ok(None);
     }
     let c = crate::commands::color_param(cmd, p, key, [1.0, 0.0, 0.0, 1.0])?;
     Ok(Some(Color::rgb(c[0], c[1], c[2])))
+}
+
+/// `opacity` (percent) as a fraction.
+pub(super) fn opacity_param(p: &Value) -> Option<f32> {
+    p.get("opacity").and_then(Value::as_f64).map(|v| (v as f32 / 100.0).clamp(0.0, 1.0))
 }
 
 /// A new channel is black outside the canvas. For a zero-default selection, only the stored
@@ -62,7 +65,7 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let indicates = indicates_param(p.get("indicates"));
     let color = color_value("channel.new", p, "color")?;
-    let opacity = p.get("opacity").and_then(Value::as_f64).map(|v| (v as f32 / 100.0).clamp(0.0, 1.0));
+    let opacity = opacity_param(p);
     let before = view_before_step(s);
     let i = s.edit("New Channel", |doc, _| {
         let area = doc.bounds();
@@ -90,8 +93,9 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
         doc.channels.push(ch);
         Ok(doc.channels.len() - 1)
     })?;
-    // Photoshop targets and shows a new channel on its own; undo targets what was before.
-    keep_view_for_undo(s, before);
+    // The reference application targets and shows a new channel on its own; undo targets what was before,
+    // redo the new channel again.
+    keep_view_for_undo_and_redo(s, before, RedoView::TargetAlpha(i));
     target(s, ChannelTarget::Alpha(i));
     Ok(json!({ "channel": i }))
 }
@@ -209,10 +213,14 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let i = match p.get("channel") {
         Some(_) => alpha_index(doc, p, "channel", cmd)?,
-        None => match s.active().ok_or(EngineError::NoDocument)?.channel_view.target {
-            ChannelTarget::Alpha(i) => i,
-            _ => return Err(bad(cmd, "missing `channel`")),
-        },
+        None => {
+            let view = &s.active().ok_or(EngineError::NoDocument)?.channel_view;
+            view.refuse_all_inks(cmd)?;
+            match view.target {
+                ChannelTarget::Alpha(i) => i,
+                _ => return Err(bad(cmd, "missing `channel`")),
+            }
+        }
     };
     // `edit` validates the view against the shorter channel list before we can remap it.
     // Keep the original indices and eyes so a surviving final channel is not discarded.
@@ -224,26 +232,10 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     if let Some(st) = s.active_mut() {
         st.channel_view = view;
-        let v = &mut st.channel_view;
-        if i < v.alpha_visible.len() {
-            v.alpha_visible.remove(i);
-        }
-        v.target = match v.target {
-            ChannelTarget::Alpha(t) if t == i => {
-                v.color_hidden.clear();
-                ChannelTarget::Composite
-            }
-            ChannelTarget::Alpha(t) if t > i => ChannelTarget::Alpha(t - 1),
-            t => t,
-        };
-        v.before_quick_mask = match v.before_quick_mask {
-            Some(ChannelTarget::Alpha(t)) if t == i => None,
-            Some(ChannelTarget::Alpha(t)) if t > i => Some(ChannelTarget::Alpha(t - 1)),
-            t => t,
-        };
+        st.channel_view.remove_alpha(i);
         fix_view_now(st);
     }
-    keep_view_for_undo_and_redo(s, before);
+    keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
     Ok(Value::Null)
 }
 
@@ -257,7 +249,7 @@ pub(super) fn rename_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let i = alpha_index(doc, p, "channel", cmd)?;
     let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
-    s.edit("Rename Channel", |doc, _| {
+    s.edit("Channel Options", |doc, _| {
         doc.channels[i].name = name;
         Ok(())
     })?;
@@ -274,36 +266,16 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({ "channel": i }));
     }
     let before = view_before_step(s);
-    s.edit("Channel Order", |doc, _| {
+    s.edit("Rearrange Channels", |doc, _| {
         let c = doc.channels.remove(i);
         doc.channels.insert(to, c);
         Ok(())
     })?;
     if let Some(st) = s.active_mut() {
-        let v = &mut st.channel_view;
-        v.alpha_visible.resize(n, false);
-        let vis = v.alpha_visible.remove(i);
-        v.alpha_visible.insert(to, vis);
-        let remap = |t: usize| {
-            if t == i {
-                to
-            } else if i < t && t <= to {
-                t - 1
-            } else if to <= t && t < i {
-                t + 1
-            } else {
-                t
-            }
-        };
-        if let ChannelTarget::Alpha(t) = v.target {
-            v.target = ChannelTarget::Alpha(remap(t));
-        }
-        if let Some(ChannelTarget::Alpha(t)) = v.before_quick_mask {
-            v.before_quick_mask = Some(ChannelTarget::Alpha(remap(t)));
-        }
+        st.channel_view.move_alpha(i, to, n);
         touch(st);
     }
-    keep_view_for_undo_and_redo(s, before);
+    keep_view_for_undo_and_redo(s, before, RedoView::MoveAlpha { from: i, to, n });
     Ok(json!({ "channel": to }))
 }
 
@@ -384,28 +356,41 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                 apply(ch)?;
                 // The plane stores the gray it shows, so switching which areas it marks inverts
                 // it and the saved selection stays (#17641).
-                if before.0 && ch.spot.is_none() && ch.indicates != before.1 {
+                // A spot channel stores ink density and its thumbnail and ink read it the other way
+                // round, so turning a channel into one (or back) inverts the plane to keep the gray
+                // it shows, and the ink lands on the black pixels (#23040).
+                let spot_switched = before.0 != ch.spot.is_none();
+                if spot_switched || (before.0 && ch.spot.is_none() && ch.indicates != before.1) {
                     invert_region(&mut ch.surface, area)?;
                 }
                 Ok(())
             })?;
         }
         ChanRef::QuickMask => {
-            // Quick Mask Options persist for the session; the live Quick Mask follows them.
-            let mut probe = AlphaChannel {
-                color: s.quick_mask_options.color,
-                opacity: s.quick_mask_options.opacity,
-                indicates: s.quick_mask_options.indicates,
-                ..AlphaChannel::new("Quick Mask", Surface::new(PixelFormat::GRAY8))
+            // Quick Mask Options persist for the session, and the live Quick Mask takes the same change. After an undo,
+            // or in another document, the two differ, so what `p` leaves out stays as each of them has it (#27469).
+            let change = |from: QuickMaskOptions| -> Result<QuickMaskOptions> {
+                let mut probe = AlphaChannel {
+                    color: from.color,
+                    opacity: from.opacity,
+                    indicates: from.indicates,
+                    ..AlphaChannel::new("Quick Mask", Surface::new(PixelFormat::GRAY8))
+                };
+                apply(&mut probe)?;
+                if probe.spot.is_some() {
+                    return Err(bad(cmd, "Quick Mask can't be a spot channel"));
+                }
+                Ok(QuickMaskOptions { color: probe.color, opacity: probe.opacity, indicates: probe.indicates })
             };
-            apply(&mut probe)?;
-            if probe.spot.is_some() {
-                return Err(bad(cmd, "Quick Mask can't be a spot channel"));
-            }
-            s.quick_mask_options = QuickMaskOptions { color: probe.color, opacity: probe.opacity, indicates: probe.indicates };
-            if let Some(mask) = s.active().and_then(|d| d.doc.quick_mask.as_ref()) {
-                let o = s.quick_mask_options;
-                let label = if p["indicates"].is_string() && mask.indicates != o.indicates { "Invert Quick Mask" } else { "Quick Mask Options" };
+            // The live mask's indication before the change, and its options after it.
+            let live = doc
+                .quick_mask
+                .as_ref()
+                .map(|q| change(QuickMaskOptions { color: q.color, opacity: q.opacity, indicates: q.indicates }).map(|o| (q.indicates, o)))
+                .transpose()?;
+            let session = change(s.quick_mask_options)?;
+            if let Some((was, o)) = live {
+                let label = if p["indicates"].is_string() && was != o.indicates { "Invert Quick Mask" } else { "Quick Mask Options" };
                 s.edit(label, |doc, _| {
                     let area = doc.bounds();
                     let fmt = channel_format(doc);
@@ -428,6 +413,8 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                     Ok(())
                 })?;
             }
+            // Last: an edit that fails leaves the session's options alone too.
+            s.quick_mask_options = session;
         }
         ChanRef::LayerMask => {
             // Layer Mask Display Options: only the rubylith's colour and opacity, for every mask

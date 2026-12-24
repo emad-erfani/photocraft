@@ -114,13 +114,25 @@ pub(super) fn paths_list(s: &Session) -> Result<Value> {
 }
 
 /// The tools that override these shared commands' normal History labels with their own name:
-/// Freeform Pen (#12829), Line (#13244), Triangle (#13354), Ellipse (#13223), and Polygon (#13300).
-const TOOL_HISTORY_NAMES: [&str; 5] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool"];
+/// Freeform Pen (#12829), Line (#13244), Triangle (#13354), Ellipse (#13223), Polygon (#13300), and Custom Shape
+/// (#13461).
+const TOOL_HISTORY_NAMES: [&str; 6] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool", "Custom Shape Tool"];
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label.
-pub const PEN_STEP_NAMES: [&str; 6] = ["New Work Path", "New Anchor Point", "Close Path", "New Path Component", "Pick-up Path", "Drag Anchor Point"];
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
+/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
+pub const PEN_STEP_NAMES: [&str; 9] = [
+    "New Work Path",
+    "New Anchor Point",
+    "Close Path",
+    "New Path Component",
+    "Pick-up Path",
+    "Drag Anchor Point",
+    "Drag Direction Point",
+    "Delete Anchor Point",
+    "Add Anchor Point",
+];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
 /// reference application names it. Only `path.set` and `shape.edit` accept it.
@@ -133,8 +145,9 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
         Some(v) => TOOL_HISTORY_NAMES.into_iter().chain(PEN_STEP_NAMES).find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
             bad(
                 cmd,
-                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\" or a Pen step name: \
-                     \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\"",
+                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\" or a Pen step name: \
+                     \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
             )
         }),
     }
@@ -559,7 +572,7 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
             let path = doc.work_path.take().ok_or_else(|| EngineError::Other("no work path".into()))?;
             let symmetry = follows.then(|| {
                 crate::symmetry_cmds::deactivate(doc);
-                photocraft_doc::PathSymmetry { preset: None, active: true }
+                photocraft_doc::PathSymmetry { active: true, ..Default::default() }
             });
             doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None, symmetry });
             return Ok(());
@@ -738,9 +751,10 @@ pub const STROKE_PATH_TOOLS: &[(&str, &str)] = &[
 const MAX_PRESSURE_POINTS: f64 = 200_000.0;
 
 /// The stroke points along one flattened subpath. With `simulate` (Stroke Path's Simulate
-/// Pressure) the subpath is resampled about every pixel and the pressure rises from 0 at its start
-/// to full at the middle and falls back to 0 at its end, so a brush whose size or opacity follows
-/// pen pressure tapers at both ends, as in Photoshop. Otherwise every point has full pressure.
+/// Pressure) the subpath is resampled about every pixel and the pressure rises in a straight line from
+/// 0 at its start to full at half its length and falls back to 0 at its end the same way, so a brush
+/// whose size or opacity follows pen pressure tapers at both ends. Otherwise every point has full
+/// pressure.
 fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photocraft_paint::StrokePoint> {
     use photocraft_paint::StrokePoint;
     let mut line = pts.to_vec();
@@ -757,7 +771,7 @@ fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photoc
         return full(line);
     }
     let step = (total / MAX_PRESSURE_POINTS).max(1.0);
-    let pressure = |d: f64| (d / total * std::f64::consts::PI).sin().clamp(0.0, 1.0) as f32;
+    let pressure = |d: f64| (2.0 * d.min(total - d) / total).clamp(0.0, 1.0) as f32;
     let mut out = Vec::new();
     let mut walked = 0.0;
     for (a, b) in line.iter().zip(line.iter().skip(1)) {
@@ -783,6 +797,9 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     for k in ["name", "subpaths", "tool", "simulatePressure", "coalesce"] {
         params.remove(k);
     }
+    // The path is the exact geometry, as in `path_stroke`: with the tool's Smoothing on, the stroke trails behind the
+    // path and stops before its end (#29314). This switches it off for these strokes only.
+    params.insert("smoothing".into(), Value::Bool(false));
     let journal = s.journal.len();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let r = crate::analysis_cmds::compound(s, "Stroke Path", |s| {
@@ -874,3 +891,7 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] }))
 }
+
+#[cfg(test)]
+#[path = "stroke_path_pressure_curve_tests.rs"]
+mod stroke_path_pressure_curve_tests;

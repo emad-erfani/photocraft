@@ -62,6 +62,8 @@ pub struct Clip {
 /// An open Edit Contents document and the shared contents it updates when saved or closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmartLink {
+    /// Size decoded when the editor opened, for older links with no recorded dimensions.
+    pub opened_size: photocraft_geom::Size,
     pub child: DocId,
     pub parent: DocId,
     pub layer: LayerId,
@@ -99,6 +101,9 @@ pub struct FadeSource {
     /// History id of the state before the command, which Fade blends back towards. Steps that only
     /// showed or hid other layers can sit between that state and the current one.
     pub before: Option<u64>,
+    /// The document before the command, kept when no past row was left to name it (`before` is
+    /// `None`, History States = 1): the step's own record still holds it right after the command.
+    pub before_doc: Option<std::sync::Arc<Document>>,
     pub target: FadeTarget,
     pub label: String,
     /// History id of the faded step's own state: Fade is available again when an Undo of its Fade
@@ -161,6 +166,8 @@ pub struct FindSelection {
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
     pub fade: Option<FadeSource>,
+    /// Last Preserve Luminosity edit on a Photo Filter layer, for new layers in this session.
+    pub photo_filter_preserve_luminosity: Option<bool>,
     /// Custom shape library (the vector tools read it).
     pub custom_shapes: Vec<CustomShape>,
     /// Find and Replace Text position and the query it belongs to.
@@ -170,6 +177,8 @@ pub struct EditState {
     pub find_start: Option<LayerId>,
     /// Multi-selection a Find Next narrowed to its match layer, put back when the search ends.
     pub find_selection: Option<FindSelection>,
+    /// Color Balance Preserve Luminosity last changed in layer Properties or a confirmed image adjustment.
+    pub color_balance_preserve_luminosity: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -245,8 +254,10 @@ pub struct LogRow {
 pub struct AnalysisState {
     pub log: Vec<LogRow>,
     pub(crate) next_row: u64,
-    /// Counter for "Measurement N" labels.
+    /// Independent per-source counters for "Measurement N", "Ruler N", and "Count N" labels.
     pub(crate) next_measurement: u64,
+    pub(crate) next_ruler: u64,
+    pub(crate) next_count: u64,
     pub data_points: DataPoints,
 }
 
@@ -352,8 +363,16 @@ impl LiveCommit {
         self.cmd == cmd
             && base == Some(self.base)
             && p.get("seed").and_then(Value::as_u64) == self.seed
-            && self.points == pts
+            && self.points.len() == pts.len()
+            && self.points.iter().zip(pts).all(|(a, b)| Self::rendered_point(a) == Self::rendered_point(b))
             && Self::settings(p) == Self::settings(&self.params)
+    }
+
+    /// A point as the renderer reads it: an unknown rotation reading (`None`) counts as present
+    /// when its angle is nonzero, so a point pushed live and the same point parsed from the
+    /// commit's params match when they paint the same dab.
+    fn rendered_point(p: &StrokePoint) -> StrokePoint {
+        StrokePoint { rotation_present: Some(p.rotation_present.unwrap_or(p.rotation != 0.0)), ..*p }
     }
 }
 
@@ -389,6 +408,29 @@ impl PatternLibrary {
                 self.pixels_rev += 1;
             }
             None => self.items.push(pat),
+        }
+    }
+
+    /// [`upsert`](Self::upsert) each of `pats`, finding the ids through one index rather than a
+    /// scan of the library per pattern (a `.pat` of many patterns made the import quadratic).
+    pub fn upsert_all(&mut self, pats: impl IntoIterator<Item = Pattern>) {
+        let mut by_id = std::collections::HashMap::with_capacity(self.items.len());
+        for (i, pattern) in self.items.iter().enumerate() {
+            // Sequential upsert replaces the first matching ID, even in a legacy library with duplicates.
+            by_id.entry(pattern.id.clone()).or_insert(i);
+        }
+        for pat in pats {
+            self.stored.remove(&pat.id);
+            match by_id.get(&pat.id) {
+                Some(&i) => {
+                    self.items[i] = pat;
+                    self.pixels_rev += 1;
+                }
+                None => {
+                    by_id.insert(pat.id.clone(), self.items.len());
+                    self.items.push(pat);
+                }
+            }
         }
     }
 }
@@ -466,3 +508,50 @@ pub type Stamp = (u64, u128);
 /// Stamps of a document's linked files taken on a worker thread: (document id, [(stored path,
 /// the file it resolved to, layer ids, stamp)]).
 pub type LinkScan = Arc<Mutex<Option<(u64, Vec<(String, Option<std::path::PathBuf>, Vec<u64>, Option<Stamp>)>)>>>;
+
+#[cfg(test)]
+mod pattern_library_tests {
+    use super::*;
+
+    #[test]
+    fn batch_upsert_replaces_the_same_duplicate_as_sequential_upsert() {
+        let mut first = builtin().remove(0);
+        first.name = "First".into();
+        let mut duplicate = first.clone();
+        duplicate.name = "Duplicate".into();
+        let mut replacement = first.clone();
+        replacement.name = "Replacement".into();
+        let mut actual = PatternLibrary { items: vec![first, duplicate], pixels_rev: 0, stored: Default::default() };
+        let mut expected = actual.clone();
+        expected.upsert(replacement.clone());
+        actual.upsert_all([replacement]);
+        let names = |library: &PatternLibrary| library.items.iter().map(|pattern| pattern.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&actual), names(&expected));
+        assert_eq!(actual.pixels_rev, expected.pixels_rev);
+    }
+
+    #[test]
+    fn batch_upsert_of_a_repeated_id_ends_as_sequential_upserts_do() {
+        let mut stored = builtin().remove(0);
+        stored.name = "Stored preview".into();
+        let versions: Vec<Pattern> = ["Import 1", "Import 2"]
+            .into_iter()
+            .map(|name| {
+                let mut p = stored.clone();
+                p.name = name.into();
+                p
+            })
+            .collect();
+        let library = PatternLibrary { items: vec![stored.clone()], pixels_rev: 0, stored: [(stored.id.clone(), (512, 512))].into() };
+        let mut expected = library.clone();
+        for p in versions.clone() {
+            expected.upsert(p);
+        }
+        let mut actual = library.clone();
+        actual.upsert_all(versions);
+        assert_eq!(actual.items.iter().map(|p| &p.name).collect::<Vec<_>>(), ["Import 2"], "the last import of the id wins, in place");
+        assert!(actual.pixels_rev > library.pixels_rev + 1, "each replacement marks the pixels changed");
+        assert_eq!(actual.pixels_rev, expected.pixels_rev);
+        assert!(!actual.stored.contains_key(&stored.id), "the stored preview is gone: the imported pixels are the pattern");
+    }
+}

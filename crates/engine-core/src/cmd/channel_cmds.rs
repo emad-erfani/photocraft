@@ -31,10 +31,15 @@ mod quick_mask_invert_history_tests;
 #[cfg(test)]
 mod quick_mask_multichannel_target_tests;
 #[cfg(test)]
+mod rename_history_name_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod calculations_new_document_tests;
+
+#[cfg(test)]
+mod reorder_history_tests;
 
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
@@ -138,6 +143,8 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod split_names_tests;
+#[cfg(test)]
 mod undo_channel_target_tests;
 
 use calc::{apply_image, calculations};
@@ -157,11 +164,13 @@ pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
 pub use targeting::inject_target;
+pub(crate) use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
 pub use targeting::restrict_to_color;
 pub use targeting::target_layer_mask;
 pub use targeting::target_of;
 pub use targeting::target_surface;
+pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub(crate) use targeting::{
@@ -170,7 +179,9 @@ pub(crate) use targeting::{
 };
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
-pub(crate) use view::{fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, restore_view_after_redo, restore_view_after_undo, view_before_step};
+pub(crate) use view::{
+    RedoView, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, restore_view_after_redo, restore_view_after_undo, view_before_step,
+};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -179,7 +190,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save Selection…",
             ["Select"],
             None,
-            r##"{"name":str?,"channel":"new"|index|name="new","document":index?,"operation":"new|replace|add|subtract|intersect"="new"}"##,
+            r##"{"name":str?,"channel":"new"|index|name="new","document":index?,"operation":"new|replace|add|subtract|intersect"="new","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"} (color, opacity and indicates apply to a new channel)"##,
             has_selection,
             save_selection
         ),
@@ -289,7 +300,7 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, _| Ok(list(s)),
             journal: false,
         },
-        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", has_doc, |s, _| target_slot(s, 2)),
+        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", slot_ok::<2>, |s, _| target_slot(s, 2)),
         // ⌘\ targets the active layer's mask, as clicking its thumbnail does.
         spec!("channel.target.layerMask", "Target Layer Mask", [], Some("Cmd+\\"), "{}", has_layer_mask, |s, _| target_cmd(
             s,

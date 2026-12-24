@@ -1,8 +1,8 @@
 //! Filter › Lens Correction, Filter › Adaptive Wide Angle, Filter › Camera Raw Filter and
 //! File › Automate › Lens Correction (the batch twin).
 //!
-//! The three filters act on the active pixel layer (inside the selection) or, on a smart
-//! object, record a smart filter whose params are fully resolved (EXIF-derived values are
+//! The three filters act on the active pixel layer (inside the selection, which Adaptive Wide
+//! Angle ignores) or, on a smart object, record a smart filter whose params are fully resolved (EXIF-derived values are
 //! written into them), so re-rendering is deterministic. Algorithms: [`photocraft_algo::lens`],
 //! [`photocraft_algo::wideangle`], [`photocraft_algo::camera_raw`].
 
@@ -533,6 +533,15 @@ fn lens_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Adaptive Wide Angle is also off in 32-bit RGB (#27519). 32-bit Grayscale was not measured and keeps it.
+fn wide_angle_enabled(s: &Session) -> std::result::Result<(), String> {
+    // First the depth: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
+    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32) {
+        return Err("not available in 32-bit documents".into());
+    }
+    lens_enabled(s)
+}
+
 fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
     // A targeted alpha channel or Quick Mask is filtered instead of the layer (#10457).
     if !crate::channel_cmds::edits_channel(s) {
@@ -544,7 +553,12 @@ fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
 /// RAW Develop Filter needs an RGB or Grayscale document, on a layer or a mask.
 pub(crate) fn raw_mode(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    match d.doc.mode {
+    raw_mode_of(d.doc.mode)
+}
+
+/// [`raw_mode`] for a document in `mode`: also what a RAW Develop layer's edit needs.
+pub(crate) fn raw_mode_of(mode: ColorMode) -> std::result::Result<(), String> {
+    match mode {
         ColorMode::Rgb | ColorMode::Grayscale => Ok(()),
         m => Err(format!("RAW Develop Filter needs an RGB or Grayscale document (this one is {m:?})")),
     }
@@ -564,8 +578,8 @@ fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
     }
 }
 
-/// Runs `f` on the target layer (pixel layer edited in place inside the selection; smart object
-/// gets a smart filter with `stored` params). A background job when started with
+/// Runs `f` on the target layer (pixel layer edited in place inside the selection, or whatever is
+/// selected with `whole_layer`; smart object gets a smart filter with `stored` params). A background job when started with
 /// `Session::start` (#210): `f` runs on a worker against a copy of the document, with progress,
 /// and can be cancelled; its result applies as one undo step. `finish` makes the command's result
 /// from the target and the milliseconds the filter itself took (on the worker for a job).
@@ -577,6 +591,7 @@ fn run_filter(
     p: &Value,
     stored: Value,
     float_bg: bool,
+    whole_layer: bool,
     f: impl FnOnce(&Surface, Rect) -> Surface + Send + 'static,
     finish: impl FnOnce(LayerId, f64) -> Value + Send + 'static,
 ) -> Result<Value> {
@@ -644,7 +659,8 @@ fn run_filter(
             // The algorithms take no cancel yet: a cancelled job's result is discarded here.
             let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas));
             ctx.check()?;
-            *surf = match &selection {
+            // A set of colour channels with a selection was not measured, so there the selection still counts (#27516).
+            *surf = match selection.as_ref().filter(|_| !whole_layer || colors) {
                 Some(sel) => mix_by_selection(surf, &out, sel),
                 None => out,
             };
@@ -673,6 +689,7 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
         p,
         stored.clone(),
         float_bg,
+        false,
         move |surf, canvas| lens::correct(surf, canvas, &lc),
         move |id, ms| json!({"layer": id.0, "profile": profile, "angle": angle, "scale": scale, "params": stored, "ms": ms}),
     )
@@ -711,6 +728,7 @@ fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
         "Adaptive Wide Angle",
         p,
         given,
+        true,
         true,
         move |surf, canvas| {
             let tris = mesh.triangles();
@@ -781,6 +799,7 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         p,
         p.clone(),
         false,
+        false,
         move |surf, canvas| camera_raw_surface(surf, canvas.union(&surf.content_bounds()), &cr, &camera_raw::DevelopInputs::default()),
         move |id, ms| json!({"layer": id.0, "identity": identity, "ms": ms}),
     )
@@ -790,9 +809,15 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
     let inputs = crate::file_cmds::batch_inputs(p, LENS_BATCH)?;
     let output = crate::file_cmds::str_param(p, "output", LENS_BATCH)?.to_string();
     let format = p.get("format").and_then(Value::as_str).unwrap_or("same").to_string();
+    // The dialog's Folder mode sends the folder's listed images as an array but keeps their open documents (#13979).
+    let close_sources = match p.get("closeSources") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(close)) => *close,
+        Some(other) => return Err(bad(LENS_BATCH, format!("\"closeSources\" must be true or false, got {other}"))),
+    };
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
-        for k in ["input", "files", "output", "format", "quality"] {
+        for k in ["input", "files", "output", "format", "quality", "closeSources"] {
             m.remove(k);
         }
         // Batch default: the EXIF-driven profile, as Photoshop's dialog suggests.
@@ -818,11 +843,12 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
             scratch.execute(LENS, params.clone())?;
         }
         Ok(())
-    });
+    })?;
     // Photoshop closes a listed source that is open in the app, as file.close does (#13991).
     // Unsaved changes, failed sources and Folder mode were not measured, so those documents stay
-    // open; so does one a background job is editing, which closing would cancel.
-    if p.get("input").or_else(|| p.get("files")).is_some_and(Value::is_array) {
+    // open (a folder string, or `"closeSources": false`, which the dialog's Folder mode sends with
+    // its listed images); so does one a background job is editing, which closing would cancel.
+    if close_sources && p.get("input").or_else(|| p.get("files")).is_some_and(Value::is_array) {
         let failed: Vec<&str> = r["errors"].as_array().into_iter().flatten().filter_map(|e| e["file"].as_str()).collect();
         let corrected: Vec<&String> = inputs.iter().filter(|input| !failed.contains(&input.as_str())).collect();
         let sources: Vec<usize> = s
@@ -860,7 +886,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Filter"],
             shortcut: Some("Cmd+Alt+Shift+A"),
             params: r##"{"model":"auto|fisheye|perspective|fullSpherical","focalLength":0..200=0,"cropFactor":0.1..10=1,"scale":50..150=100,"constraints":[{"a":[x,y],"b":[x,y],"orientation":"free|horizontal|vertical"}]}"##,
-            enabled: lens_enabled,
+            enabled: wide_angle_enabled,
             run: adaptive_wide_angle,
             journal: true,
         },
@@ -869,7 +895,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "RAW Develop Filter…",
             menu: &["Filter"],
             shortcut: Some("Cmd+Shift+A"),
-            params: r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8],"hslSat":[8],"hslLum":[8],"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100 (the Calibration panel: Shadows tint and the primaries' hue and saturation),"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay","seed":u32=0,"encodingGamma":number? (the transfer curve of the document it was set on; filled in from the active document),"layer":id?}"##,
+            params: r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8] -100..100,"hslSat":[8] -100..100,"hslLum":[8] -100..100,"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100 (the Calibration panel: Shadows tint and the primaries' hue and saturation),"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay","seed":u32=0,"encodingGamma":number? (the transfer curve of the document it was set on; filled in from the active document),"layer":id?}"##,
             enabled: raw_enabled,
             run: camera_raw_cmd,
             journal: true,
@@ -879,7 +905,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Lens Correction…",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: r##"{"input":folder|[files],"output":folder,"format":"same|jpg|png|tif|psd","quality":0..12?, …Filter › Lens Correction params ("profile" defaults to "auto")}"##,
+            params: r##"{"input":folder|[files],"output":folder,"format":"same|jpg|png|tif|psd","quality":0..12?,"closeSources":bool=true (true closes a listed file that is open and unmodified in the app after its correction; false keeps it open as a folder input does), …Filter › Lens Correction params ("profile" defaults to "auto")}"##,
             enabled: crate::file_cmds::native,
             run: lens_batch,
             journal: true,
@@ -890,6 +916,9 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "lens_batch_gray_tests.rs"]
 mod lens_batch_gray_tests;
+#[cfg(test)]
+#[path = "wide_angle_depth_tests.rs"]
+mod wide_angle_depth_tests;
 #[cfg(test)]
 mod tests {
 
@@ -1439,3 +1468,9 @@ mod tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "lens_batch_close_tests.rs"]
 mod lens_batch_close_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "lens_batch_overlap_tests.rs"]
+mod lens_batch_overlap_tests;
+#[cfg(test)]
+#[path = "wide_angle_selection_tests.rs"]
+mod wide_angle_selection_tests;

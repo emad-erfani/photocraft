@@ -767,11 +767,65 @@ fn tool_presets_round_trip_through_export_import() {
 }
 
 #[test]
+fn default_preset_backup_round_trips_empty_tool_name_with_other_kinds_atomically() {
+    let mut source = crate::session();
+    source.execute("tool.presets.new", json!({"name":"Temporary", "tool":"crop", "options":{"toolOptions":{"crop_ratio":"2:3"}}})).unwrap();
+    source.execute("tool.presets.edit", json!({"action":"rename", "preset":"Temporary", "name":"", "allowEmptyName":true})).unwrap();
+
+    let brush = source.tools.presets[0].name.clone();
+    source.execute("brush.presets.rename", json!({"name":brush, "newName":"Backup brush"})).unwrap();
+    source.edit_state.custom_shapes.push(crate::state::CustomShape { name: "Backup shape".into(), path: Default::default() });
+
+    let backup = source.execute("edit.presets.exportImportPresets", json!({"action":"export"})).unwrap();
+    assert_eq!(backup["tools"], 1);
+    assert_eq!(backup["brushes"], 1);
+    assert_eq!(backup["customShapes"], 1);
+    assert_eq!(backup["data"]["toolPresets"][0]["name"], "");
+
+    let mut target = crate::session();
+    for _ in 0..2 {
+        target.execute("edit.presets.exportImportPresets", json!({"action":"import", "data":backup["data"]})).unwrap();
+    }
+    assert_eq!(target.tools.presets.iter().filter(|preset| preset.name == "Backup brush").count(), 1);
+    assert_eq!(target.edit_state.custom_shapes.iter().filter(|shape| shape.name == "Backup shape").count(), 1);
+    let empty = target.presets().tool_presets.iter().filter(|preset| preset.name.is_empty()).collect::<Vec<_>>();
+    assert_eq!(empty.len(), 1);
+    assert_eq!(empty[0].tool, "crop");
+    assert_eq!(empty[0].options["toolOptions"]["crop_ratio"], "2:3");
+
+    // A same-name preset for another tool remains a conflict, and validation stays all-or-nothing
+    // across brushes and shapes even after an earlier tool entry has been staged.
+    let mut conflicting = backup["data"].clone();
+    let mut blocked_empty = conflicting["toolPresets"][0].clone();
+    blocked_empty["tool"] = json!("brush");
+    conflicting["toolPresets"] = json!([
+        {"name":"Should not import tool", "tool":"crop", "options":{}},
+        blocked_empty
+    ]);
+    conflicting["brushes"][0]["name"] = json!("Should not import brush");
+    conflicting["customShapes"][0]["name"] = json!("Should not import shape");
+    let before_brushes = target.tools.presets.as_ref().clone();
+    let before_shapes = target.edit_state.custom_shapes.clone();
+    let before_tools = target.presets().tool_presets.clone();
+    assert!(target.execute("edit.presets.exportImportPresets", json!({"action":"import", "data":conflicting})).is_err());
+    assert_eq!(target.tools.presets.as_ref(), &before_brushes);
+    assert_eq!(target.edit_state.custom_shapes, before_shapes);
+    assert_eq!(target.presets().tool_presets, before_tools);
+
+    let mut whitespace = backup["data"].clone();
+    whitespace["toolPresets"][0]["name"] = json!("   ");
+    assert!(target.execute("edit.presets.exportImportPresets", json!({"action":"import", "data":whitespace})).is_err());
+    assert_eq!(target.tools.presets.as_ref(), &before_brushes);
+    assert_eq!(target.edit_state.custom_shapes, before_shapes);
+    assert_eq!(target.presets().tool_presets, before_tools);
+}
+
+#[test]
 fn tool_preset_import_is_validated_before_mutation_and_accepts_old_files() {
     let mut s = crate::session();
     let before = s.presets().tool_presets.clone();
     for preset in [
-        json!({"name":"", "tool":"crop", "options":{}}),
+        json!({"name":"   ", "tool":"crop", "options":{}}),
         json!({"name":"x".repeat(256), "tool":"crop", "options":{}}),
         json!({"name":"Crop", "tool":" ", "options":{}}),
         json!({"name":"Crop", "tool":"crop", "options":[]}),
@@ -788,4 +842,33 @@ fn tool_preset_import_is_validated_before_mutation_and_accepts_old_files() {
     assert_eq!(s.presets().tool_presets, before);
     let result = s.execute("edit.presets.exportImportPresets", json!({"action":"import", "data":{"format":PRESET_FORMAT, "version":1}})).unwrap();
     assert_eq!(result["tools"], 0);
+}
+
+#[test]
+fn preset_import_replaces_the_first_of_two_presets_sharing_a_name() {
+    use photocraft_doc::vector::{FillRule, Path};
+    let mut s = crate::session();
+    let mut brush = s.tools.presets[0].clone();
+    brush.name = "Dup".into();
+    brush.builtin = false;
+    let brushes: Vec<_> = ["first", "second", "imported"]
+        .into_iter()
+        .map(|folder| {
+            let mut b = brush.clone();
+            b.folder = vec![folder.to_string()];
+            b
+        })
+        .collect();
+    let shape = |fill_rule, inverted| CustomShape { name: "Dup".into(), path: Path { fill_rule, inverted, ..Path::default() } };
+    let shapes = [shape(FillRule::NonZero, false), shape(FillRule::EvenOdd, false), shape(FillRule::NonZero, true)];
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend(brushes[..2].iter().cloned());
+    s.edit_state.custom_shapes = shapes[..2].to_vec();
+    let before = s.tools.presets.len();
+    let data = json!({"format": PRESET_FORMAT, "brushes": [brushes[2]], "customShapes": [shapes[2]]});
+    let r = s.execute("edit.presets.exportImportPresets", json!({"action": "import", "data": data})).unwrap();
+    assert_eq!((r["brushes"].as_u64(), r["customShapes"].as_u64()), (Some(1), Some(1)));
+    let dups: Vec<Vec<String>> = s.tools.presets.iter().filter(|b| b.name == "Dup").map(|b| b.folder.clone()).collect();
+    assert_eq!(dups, [vec!["imported".to_string()], vec!["second".to_string()]], "the first of the name is replaced, the second kept");
+    assert_eq!(s.tools.presets.len(), before, "nothing added");
+    assert_eq!(s.edit_state.custom_shapes, [shapes[2].clone(), shapes[1].clone()]);
 }

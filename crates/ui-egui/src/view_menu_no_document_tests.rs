@@ -16,8 +16,9 @@ const NEEDS_DOCUMENT: [&str; 7] = [
     "view.pixelAspectRatio.custom",
 ];
 
-/// Reachable with no document open, as today.
-const KEPT: [&str; 3] = ["view.show.grid", "view.snap", "view.lockGuides"];
+/// Reachable with no document open, as today. Show › Grid is not: without a document only Show Extras Options… is
+/// enabled in View › Show (#18528, measured, later than this test).
+const KEPT: [&str; 2] = ["view.snap", "view.lockGuides"];
 
 fn app_without_document() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
@@ -57,14 +58,15 @@ fn view_items_that_need_a_document_are_greyed_until_one_opens() {
 fn running_them_with_no_document_changes_nothing_and_the_next_document_opens_plain() {
     let mut app = app_without_document();
     let ctx = app.ctx().clone();
-    let before = (app.ui.view.flip_horizontal, app.ui.view.pattern_preview, app.ui.view.extras, app.ui.view.pixel_aspect.clone(), app.ui.extras.rulers);
+    let before =
+        (checked(&app, "view.flipHorizontal"), app.ui.view.pattern_preview, app.ui.view.extras, app.ui.view.pixel_aspect.clone(), app.ui.extras.rulers);
     for id in NEEDS_DOCUMENT {
         let error = crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap_err();
         assert!(error.to_lowercase().contains("no document"), "{id}: {error}");
     }
-    let after = (app.ui.view.flip_horizontal, app.ui.view.pattern_preview, app.ui.view.extras, app.ui.view.pixel_aspect.clone(), app.ui.extras.rulers);
+    let after = (checked(&app, "view.flipHorizontal"), app.ui.view.pattern_preview, app.ui.view.extras, app.ui.view.pixel_aspect.clone(), app.ui.extras.rulers);
     assert_eq!(after, before);
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.sync_views();
-    assert!(!app.ui.view.flip_horizontal && !app.ui.view.pattern_preview);
+    assert!(checked(&app, "view.flipHorizontal") == Some(false) && !app.ui.view.pattern_preview);
 }
