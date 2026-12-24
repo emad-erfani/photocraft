@@ -247,6 +247,7 @@ impl PhotocraftApp {
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+        let title_bar_visible = menu_bar || native_menu::has_out_of_window_menu(self);
         // The shell binds a copy of the options bar's place; a grip drop writes it, and it goes back through the
         // workspace's one writer after the pass. Home hides the docked bar; a floating bar stays over it.
         let mut options_place = self.workspaces.options_place;
@@ -279,7 +280,7 @@ impl PhotocraftApp {
             // short pause, and hides it a moment after the pointer leaves.
             .edge_reveal(auto_show_hidden_panels)
             .delay_side_reveal(true)
-            .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
+            .title_bar_if(title_bar_visible, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
             .options_bar(
                 options_shown,
                 |app| Some(panels::region_versions::options_bar(app)),

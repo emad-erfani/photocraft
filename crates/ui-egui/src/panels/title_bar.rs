@@ -16,9 +16,9 @@ pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ui,
         Title::new(title),
         |ui, _| {
-            brand::mark().show(ui);
-            // With the macOS menu bar the menus are at the top of the screen instead.
-            if app.services.native_menu.is_none() {
+            // With the macOS menu bar or the Linux global menu, the brand moves to the options bar.
+            if !crate::menus::native_menu::has_out_of_window_menu(app) {
+                brand::mark().show(ui);
                 crate::menus::menu_bar(app, ui);
             }
         },
