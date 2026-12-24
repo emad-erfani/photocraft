@@ -131,7 +131,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
     let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
     let view = (bar_view(app), new_type_size(app));
-    version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
+    let lead = crate::menus::native_menu::has_out_of_window_menu(app);
+    version(app, (view, sessions, shown, lead, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
 
 /// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's
@@ -188,7 +189,9 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
         (
             super::title_bar::title_text(app),
             crate::i18n::current().code(),
-            app.services.native_menu.is_none().then(|| crate::menus::holdings(app)),
+            crate::menus::native_menu::has_out_of_window_menu(app),
+            crate::menus::native_menu::menus_in_window(app),
+            (!crate::menus::native_menu::has_out_of_window_menu(app)).then(|| crate::menus::holdings(app)),
             keys,
             crate::menus::zoom_out_at_minimum(app),
             rows,
