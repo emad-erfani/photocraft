@@ -520,11 +520,13 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
     set_dry_run(&h.ctx, true);
     put_focus(&mut h, place);
     let typing = WindowHost::of(&h.ctx).typing();
-    let items = crate::menus::menu_rows(h.state());
     for (id, sc, live) in displayed(h.state()) {
         if !live {
             continue;
         }
+        // Read again for each press: an earlier one may have changed an entry's state, as Hide Layers does for Merge
+        // Down (#27146).
+        let items = crate::menus::menu_rows(h.state());
         let chord = Chord::parse(&sc).unwrap_or_else(|_| panic!("{id}: unparsable {sc}"));
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
@@ -1256,14 +1258,34 @@ fn ctrl_plus_zooms_the_canvas_not_the_interface() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Minus);
     h.run_steps(2);
     assert!((zoom(&h) - z1).abs() < 1e-4);
-    // ⌘1 is 100%, ⌘0 fits on screen again.
+    // ⌘1 is 100%; ⌘0 fits on screen as the menu does, enlarging this small document past the 100% it opened at.
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.fitOnScreen", json!({})).unwrap();
+    h.run_steps(3);
+    let fitted = zoom(&h);
+    assert!(fitted > z0, "Fit on Screen enlarges a small document ({z0} -> {fitted})");
     h.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
     h.run_steps(2);
     assert_eq!(zoom(&h), 1.0);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
     h.run_steps(3);
-    assert!((zoom(&h) - z0).abs() < 1e-3, "⌘0 fits on screen: {} vs {z0}", zoom(&h));
+    assert!((zoom(&h) - fitted).abs() < 1e-3, "⌘0 fits on screen: {} vs {fitted}", zoom(&h));
     assert_eq!(h.ctx.zoom_factor(), 1.0, "the interface must never scale");
+}
+
+/// #27039: a fit the app placed (a committed crop's) and Ctrl+0 in one pass: the user's fit still enlarges.
+#[test]
+fn fit_shortcut_in_the_pass_of_a_placed_fit_still_enlarges() {
+    let mut h = harness();
+    h.state_mut().run("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
+    press(&mut h, "Cmd+0");
+    let fitted = zoom(&h);
+    assert!(fitted > 1.0, "a small document: {fitted}");
+    press(&mut h, "Cmd+1");
+    let active = h.state().session.active_index().unwrap();
+    h.state_mut().ui.views[active].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+    press(&mut h, "Cmd+0");
+    assert!((zoom(&h) - fitted).abs() < 1e-3, "{} instead of {fitted}", zoom(&h));
 }
 
 #[test]
@@ -1409,6 +1431,10 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
         let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
         let fired = legacy_channel_fired(true, mode, json!({}), &pressed);
         for ((key, want), log) in keys.iter().zip(&fired) {
+            // A Mac keeps ⌘` for itself (`legacy_channel_keys_mac_tests`).
+            if cfg!(target_os = "macos") && *key == "Cmd+`" {
+                continue;
+            }
             assert_eq!(log, &[want.to_string()], "{mode} {key} with the box on");
         }
     }
