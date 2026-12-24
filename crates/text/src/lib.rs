@@ -419,6 +419,8 @@ mod color_tests;
 #[cfg(test)]
 mod first_baseline_tests;
 #[cfg(test)]
+mod hyphen_tests;
+#[cfg(test)]
 mod list_marker_tests;
 #[cfg(test)]
 mod tests;
