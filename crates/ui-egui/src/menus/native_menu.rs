@@ -10,7 +10,7 @@
 //! A menu click is a fired command ([`poll`] fires it with `FireSource::Menu`); the runtime's
 //! drain runs it like any other fired command, so the menu has no command path of its own.
 
-use craft::menu::{Layout, LayoutOptions, NativeMenu, mac_layout};
+use craft::menu::{Layout, LayoutOptions, NativeMenu};
 use craft::ui::runtime::commands::{FireSource, fire, holder};
 use craft::ui::runtime::windows::WindowHost;
 
@@ -22,7 +22,7 @@ use crate::menus::items;
 pub const APP_NAME: &str = "PhotoCraft";
 
 /// The Mac menu layout in the saved interface language.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(crate) fn laid_out(app: &mut PhotocraftApp, ctx: &egui::Context) -> Layout {
     let lang = Lang::from_pref(&app.session.prefs().interface.language);
     let _language = language_scope(lang);
@@ -34,18 +34,21 @@ fn layout(model: &items::MenuModel, ctx: &egui::Context, lang: Lang) -> Layout {
     // The system items give way to the command the keymap gives a key to, in a menu or not (tool keys, canvas keys).
     let keys = |chord: &craft::keymap::Chord| holder(ctx, chord);
     let options = LayoutOptions::new(APP_NAME).label(&label).keys(&keys);
-    mac_layout(model.source(), &options)
+    #[cfg(target_os = "linux")]
+    return craft::menu::desktop_layout(model.source(), craft::menu::Target::Linux, &options);
+    #[cfg(not(target_os = "linux"))]
+    craft::menu::mac_layout(model.source(), &options)
 }
 
-/// Installs the macOS menu bar; `None` where there is none (every other platform).
-#[cfg(target_os = "macos")]
+/// Installs the macOS menu bar or the Linux global menu; `None` where there is none.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn install(ctx: &egui::Context, app: &mut PhotocraftApp) -> Option<NativeMenu> {
     let layout = laid_out(app, ctx);
     craft::menu::mac::install_with(ctx, &layout.bar, craft::menu::mac::MacOptions::default().window_list(false))
 }
 
-/// Installs the macOS menu bar; `None` where there is none (every other platform).
-#[cfg(not(target_os = "macos"))]
+/// `None`: this platform has no menu bar outside the window.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn install(_ctx: &egui::Context, _app: &mut PhotocraftApp) -> Option<NativeMenu> {
     None
 }

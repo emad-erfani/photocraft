@@ -962,7 +962,13 @@ fn main() -> eframe::Result {
                     app.services.native_menu = photocraft_ui_egui::native_menu::install(&cc.egui_ctx, &mut app);
                 }
             }
-            #[cfg(not(target_os = "macos"))]
+            // Linux global menu (xfce4-panel appmenu, KDE): `None` without a registrar, keeping
+            // the in-window menus.
+            #[cfg(target_os = "linux")]
+            if !in_window_menus {
+                app.services.native_menu = photocraft_ui_egui::native_menu::install(&cc.egui_ctx, &mut app);
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             let _ = in_window_menus;
             // Files from later launches (Explorer, file managers) open here as new tabs.
             #[cfg(not(target_os = "macos"))]
