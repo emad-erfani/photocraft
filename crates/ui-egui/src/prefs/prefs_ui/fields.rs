@@ -925,7 +925,7 @@ fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
 }
 
 /// The English hover text of the Interface rows the window draws, by key (#25954).
-const INTERFACE_HELP: [(&str, &str); 17] = [
+const INTERFACE_HELP: [(&str, &str); 18] = [
     ("canvasColor", "The colour around the document in the standard screen mode."),
     ("canvasCustomColor", "The colour Custom uses for the area around the document."),
     ("canvasBorder", "How the edge of the document is marked against the area around it."),
@@ -940,6 +940,7 @@ const INTERFACE_HELP: [(&str, &str); 17] = [
     ("clipThumbnailsToLayerBounds", "Layer thumbnails frame the layer's own pixels instead of the whole canvas."),
     ("showBoundingBoxWhenDraggingLayer", "While dragging a layer with the Move tool, shows only its outline until you let go."),
     ("systemTitleBar", "Uses the system's title bar and window buttons instead of PhotoCraft's own."),
+    ("menuLocation", "Shows the menu bar in the desktop panel's global menu, or inside the window."),
     ("showFileNameInTitle", "Shows the active document's file name in the window title."),
     ("notificationAutoHide", "Notices in the corner of the window close by themselves unless the pointer rests on them."),
     ("notificationDurationSeconds", "How long a notice stays on screen before it closes by itself."),
@@ -1012,6 +1013,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "language" => "UI Language",
         "uiFontSize" => "UI Font Size",
         "uiScale" => "UI Scaling",
+        "menuLocation" => "Menu location",
         "arrowKeysRotateBrushTip" => "Arrow Keys Rotate Brush Tip",
         "exrAcesCg" => "Open color-less EXR as ACEScg",
         "darkTheme" => "Dark Theme",
@@ -1092,6 +1094,8 @@ pub(super) fn choice_label(v: &str) -> String {
         "ahd" => "AHD (adaptive homogeneity)".into(),
         "mhc" => "Malvar–He–Cutler".into(),
         "cpu" => "CPU (no GPU acceleration)".into(),
+        "globalMenu" => "Global menu".into(),
+        "inWindow" => "In window".into(),
         // The print dialog's name for this space, so one catalog key covers both.
         "adobeRgb" => "Adobe RGB (1998) compatible".into(),
         "displayP3" => "Display P3".into(),

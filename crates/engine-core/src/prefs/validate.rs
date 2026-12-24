@@ -3,7 +3,8 @@ use super::{
     AppearanceMode, Ask, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ControlColor,
     ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail,
     OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth,
-    RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity,
+    MenuLocation, RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit,
+    UiDensity,
     UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
 };
 
@@ -58,7 +59,7 @@ pub fn is_hidden(path: &str) -> bool {
 
 /// Preferences that only do something on Linux; the dialog doesn't show them elsewhere. They
 /// still load, save and round-trip on every platform.
-pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance.gpuAdapter"];
+pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance.gpuAdapter", "interface.menuLocation"];
 
 /// Preferences that only do something on Windows; the dialog doesn't show them elsewhere. They still
 /// load, save and round-trip on every platform. The system Color Picker is the Windows colour dialog:
@@ -145,6 +146,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "interface.canvasBorder" => CanvasBorder::NAMES,
         "interface.uiScale" => UiScale::NAMES,
         "interface.uiFontSize" => UiFontSize::NAMES,
+        "interface.menuLocation" => MenuLocation::NAMES,
         "performance.cacheTileSize" => CacheTileSize::NAMES,
         "historyLog.destination" => LogDestination::NAMES,
         "historyLog.detail" => LogDetail::NAMES,

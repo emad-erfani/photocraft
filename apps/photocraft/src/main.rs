@@ -810,6 +810,7 @@ fn main() -> eframe::Result {
                 #[cfg(target_os = "linux")]
                 cc.winit_window().cloned(),
             );
+            services.force_in_window_menus = in_window_menus;
             services.preset_store = presets;
             #[cfg(target_os = "linux")]
             {
@@ -958,18 +959,21 @@ fn main() -> eframe::Result {
             {
                 app.services.os_events = Some(apple_events.connect(&cc.egui_ctx));
                 // The macOS menu bar, installed now so winit's default menu doesn't stay up.
-                if !in_window_menus {
-                    app.services.native_menu = photocraft_ui_egui::native_menu::install(&cc.egui_ctx, &mut app);
-                }
+                app.services.native_menu = photocraft_ui_egui::native_menu::install(&cc.egui_ctx, &mut app);
             }
             // Linux global menu (xfce4-panel appmenu, KDE): `None` without a registrar, keeping
             // the in-window menus.
             #[cfg(target_os = "linux")]
-            if !in_window_menus {
+            {
                 app.services.native_menu = photocraft_ui_egui::native_menu::install(&cc.egui_ctx, &mut app);
             }
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            let _ = in_window_menus;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            {
+                app.prefs_rt.menu_sync_key = Some(photocraft_ui_egui::native_menu::PlacementKey {
+                    force_in_window: in_window_menus,
+                    menu_location: app.session.prefs().interface.menu_location,
+                });
+            }
             // Files from later launches (Explorer, file managers) open here as new tabs.
             #[cfg(not(target_os = "macos"))]
             if let Some(primary) = single_instance {

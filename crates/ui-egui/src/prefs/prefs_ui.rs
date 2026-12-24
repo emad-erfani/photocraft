@@ -60,6 +60,8 @@ pub struct Runtime {
     pub(crate) group_tools: Option<Vec<crate::state::Tool>>,
     /// The tool owning the session brush and the other tools' brushes, as last remembered.
     pub(crate) tool_brushes: Option<crate::tool_memory::ToolBrushes>,
+    /// [`crate::menus::native_menu::sync_installation`] last aligned to this placement.
+    pub(crate) menu_sync_key: Option<crate::menus::native_menu::PlacementKey>,
 }
 
 // ------------------------------------------------------------------ shortcuts

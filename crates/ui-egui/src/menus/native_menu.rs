@@ -14,6 +14,8 @@ use craft::menu::{Layout, LayoutOptions, NativeMenu};
 use craft::ui::runtime::commands::{FireSource, fire, holder};
 use craft::ui::runtime::windows::WindowHost;
 
+use photocraft_engine::prefs::MenuLocation;
+
 use crate::PhotocraftApp;
 use crate::i18n::{Lang, language_scope, tr};
 use crate::menus::items;
@@ -40,9 +42,31 @@ fn layout(model: &items::MenuModel, ctx: &egui::Context, lang: Lang) -> Layout {
     craft::menu::mac_layout(model.source(), &options)
 }
 
+/// Whether menus stay inside the window instead of the platform menu (macOS menu bar or Linux global menu).
+pub fn menus_in_window(app: &PhotocraftApp) -> bool {
+    if app.services.force_in_window_menus {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        app.session.prefs().interface.menu_location == MenuLocation::InWindow
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Whether the app should try to install a menu outside the window this run.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn wants_out_of_window_menu(app: &PhotocraftApp) -> bool {
+    !menus_in_window(app)
+}
+
 /// Installs the macOS menu bar or the Linux global menu; `None` where there is none.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn install(ctx: &egui::Context, app: &mut PhotocraftApp) -> Option<NativeMenu> {
+    if menus_in_window(app) {
+        return None;
+    }
     let layout = laid_out(app, ctx);
     craft::menu::mac::install_with(ctx, &layout.bar, craft::menu::mac::MacOptions::default().window_list(false))
 }
@@ -86,6 +110,37 @@ pub fn sync(app: &mut PhotocraftApp, ctx: &egui::Context) {
         log::info!("menu: {} is {} on macOS and {} in PhotoCraft; {}", c.shortcut.portable(), c.system, c.command.id, c.resolution);
     }
     app.services.native_menu = Some(native);
+}
+
+/// What decides whether menus live outside the window; when this changes the installation is updated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacementKey {
+    pub force_in_window: bool,
+    pub menu_location: MenuLocation,
+}
+
+/// Brings the out-of-window menu in line with the preferences and launch overrides.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn sync_installation(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let key = PlacementKey { force_in_window: app.services.force_in_window_menus, menu_location: app.session.prefs().interface.menu_location };
+    if app.prefs_rt.menu_sync_key == Some(key) {
+        return;
+    }
+    app.prefs_rt.menu_sync_key = Some(key);
+    let want = wants_out_of_window_menu(app);
+    if want {
+        app.services.native_menu = install(ctx, app);
+    } else {
+        app.services.native_menu = None;
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn sync_installation(_app: &mut PhotocraftApp, _ctx: &egui::Context) {}
+
+/// Whether the desktop shows menus outside the window right now.
+pub fn has_out_of_window_menu(app: &PhotocraftApp) -> bool {
+    app.services.native_menu.is_some()
 }
 
 #[cfg(test)]

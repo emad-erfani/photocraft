@@ -27,6 +27,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     sync_action_sets(app);
     sync_display_scale(app, ctx);
     sync_appearance(app, ctx);
+    crate::menus::native_menu::sync_installation(app, ctx);
     crate::theme::set_ui_font_size(ctx, app.session.prefs().interface.ui_font_size);
     presets_store(app);
     sync_tooltips(app, ctx);

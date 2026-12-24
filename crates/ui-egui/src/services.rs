@@ -797,6 +797,8 @@ pub struct Services {
     pub read_displays: Option<monitor_status::ReadDisplaysFn>,
     /// The macOS menu bar, when the desktop app installed one; the in-window menus are hidden then.
     pub native_menu: Option<craft::menu::NativeMenu>,
+    /// `--in-window-menus` / `PHOTOCRAFT_IN_WINDOW_MENUS`: keep menus inside the window for this process.
+    pub force_in_window_menus: bool,
     /// The app binary's last step as the app leaves, run once at the end of `on_exit`. On macOS
     /// every quit ends the process inside AppKit's terminate (`craft::quit`), after `on_exit`, so
     /// code after `eframe::run_native` never runs there.

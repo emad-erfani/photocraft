@@ -19,6 +19,17 @@ fn system_title_bar_defaults_to_integrated_and_preserves_saved_choices() {
 }
 
 #[test]
+fn menu_location_defaults_to_global_menu_and_preserves_saved_choices() {
+    assert_eq!(Interface::default().menu_location, MenuLocation::GlobalMenu);
+    for saved in [MenuLocation::GlobalMenu, MenuLocation::InWindow] {
+        let prefs: Preferences = serde_json::from_value(json!({"interface": {"menuLocation": saved.name()}})).unwrap();
+        assert_eq!(prefs.interface.menu_location, saved);
+        let restored: Preferences = serde_json::from_value(prefs.to_json()).unwrap();
+        assert_eq!(restored.interface.menu_location, saved);
+    }
+}
+
+#[test]
 fn foreground_composite_caching_defaults_on_and_round_trips() {
     let path = "performance.foregroundCompositeCaching";
     let old: Preferences = serde_json::from_value(json!({"performance": {}})).unwrap();

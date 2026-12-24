@@ -63,6 +63,10 @@ choice!(
     /// The interface density the Craft suite shares (Preferences › Interface › Size).
     UiDensity { Compact = "compact", Comfortable = "comfortable" } default Compact
 );
+choice!(
+    /// Linux: the menu bar in the desktop panel's global menu, or inside the window (#xfce-global-menu).
+    MenuLocation { GlobalMenu = "globalMenu", InWindow = "inWindow" } default GlobalMenu
+);
 choice!(CanvasColor { Default = "default", Black = "black", DarkGray = "darkGray", MediumGray = "mediumGray", LightGray = "lightGray", Custom = "custom" } default Default);
 choice!(CanvasBorder { DropShadow = "dropShadow", Line = "line", None = "none" } default DropShadow);
 choice!(UiScale { Auto = "auto", P75 = "75", P80 = "80", P85 = "85", P90 = "90", P95 = "95", P100 = "100", P105 = "105", P110 = "110", P115 = "115", P120 = "120", P125 = "125", P150 = "150", P175 = "175", P200 = "200", P250 = "250", P300 = "300" } default Auto);
@@ -510,6 +514,9 @@ pub struct Interface {
     /// #1271, #1316). The integrated title bar remains the default on Linux and Windows;
     /// the system frame is opt-in. Read when the app starts. macOS always uses the system's.
     pub system_title_bar: bool,
+    /// Linux: show menus in the panel's global menu or inside the window. macOS uses the menu
+    /// bar at the top of the screen unless `--in-window-menus` / `PHOTOCRAFT_IN_WINDOW_MENUS` is set.
+    pub menu_location: MenuLocation,
     /// Show the active document's file name in the title bar and the OS window title. The tabs
     /// already name the file, so this can be turned off for a plain "PhotoCraft" title (#5037).
     /// The unsaved-changes mark stays either way.
@@ -628,6 +635,7 @@ impl Default for Interface {
             show_tooltips: true,
             show_bounding_box_when_dragging_layer: false,
             system_title_bar: false,
+            menu_location: MenuLocation::GlobalMenu,
             show_file_name_in_title: true,
             notification_auto_hide: true,
             notification_duration_seconds: 6,
