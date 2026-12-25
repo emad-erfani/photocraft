@@ -967,13 +967,6 @@ fn main() -> eframe::Result {
             {
                 app.services.native_menu = photocraft_ui_egui::native_menu::install(&cc.egui_ctx, &mut app);
             }
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            {
-                app.prefs_rt.menu_sync_key = Some(photocraft_ui_egui::native_menu::PlacementKey {
-                    force_in_window: in_window_menus,
-                    menu_location: app.session.prefs().interface.menu_location,
-                });
-            }
             // Files from later launches (Explorer, file managers) open here as new tabs.
             #[cfg(not(target_os = "macos"))]
             if let Some(primary) = single_instance {

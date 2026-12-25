@@ -36,9 +36,10 @@ fn layout(model: &items::MenuModel, ctx: &egui::Context, lang: Lang) -> Layout {
     // The system items give way to the command the keymap gives a key to, in a menu or not (tool keys, canvas keys).
     let keys = |chord: &craft::keymap::Chord| holder(ctx, chord);
     let options = LayoutOptions::new(APP_NAME).label(&label).keys(&keys);
-    #[cfg(target_os = "linux")]
+    // Tests exercise the Mac layout on every platform.
+    #[cfg(all(target_os = "linux", not(test)))]
     return craft::menu::desktop_layout(model.source(), craft::menu::Target::Linux, &options);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(not(target_os = "linux"), test))]
     craft::menu::mac_layout(model.source(), &options)
 }
 
@@ -123,15 +124,15 @@ pub struct PlacementKey {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn sync_installation(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let key = PlacementKey { force_in_window: app.services.force_in_window_menus, menu_location: app.session.prefs().interface.menu_location };
-    if app.prefs_rt.menu_sync_key == Some(key) {
+    let previous = app.prefs_rt.menu_sync_key.replace(key);
+    if previous == Some(key) {
         return;
     }
-    app.prefs_rt.menu_sync_key = Some(key);
-    let want = wants_out_of_window_menu(app);
-    if want {
-        app.services.native_menu = install(ctx, app);
-    } else {
+    if !wants_out_of_window_menu(app) {
         app.services.native_menu = None;
+    } else if previous.is_some() {
+        // On the first pass startup has already installed the menu (or found no registrar): keep it.
+        app.services.native_menu = install(ctx, app);
     }
 }
 

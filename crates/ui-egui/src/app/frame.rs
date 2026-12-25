@@ -247,7 +247,10 @@ impl PhotocraftApp {
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
-        let title_bar_visible = menu_bar || native_menu::has_out_of_window_menu(self);
+        // With the menus outside the window and the desktop drawing the frame, the bar would be an empty strip.
+        let empty_title_bar = native_menu::has_out_of_window_menu(self)
+            && matches!(craft::ui::runtime::windows::WindowHost::of(&ctx).frame(), craft::window::policy::Frame::Native);
+        let title_bar_visible = menu_bar && !empty_title_bar;
         // The shell binds a copy of the options bar's place; a grip drop writes it, and it goes back through the
         // workspace's one writer after the pass. Home hides the docked bar; a floating bar stays over it.
         let mut options_place = self.workspaces.options_place;
